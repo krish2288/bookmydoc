@@ -77,4 +77,8 @@ public class Appointment {
     public Instant getCreatedAt() {
         return createdAt;
     }
+
+    public void cancel() {
+        this.status = AppointmentStatus.CANCELLED;
+    }
 }

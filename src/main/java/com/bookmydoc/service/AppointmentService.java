@@ -14,6 +14,7 @@ import com.bookmydoc.repository.DoctorRepository;
 import com.bookmydoc.repository.PatientRepository;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.List;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -71,6 +72,22 @@ public class AppointmentService {
             }
             throw ex;
         }
+    }
+
+    @Transactional(readOnly = true)
+    public List<AppointmentResponse> getPatientAppointments(Long patientId) {
+        return appointmentRepository.findByPatientIdOrderByAppointmentTimeDesc(patientId).stream()
+                .map(AppointmentService::toResponse)
+                .toList();
+    }
+
+    @Transactional
+    public AppointmentResponse cancelAppointment(Long appointmentId) {
+        Appointment appointment = appointmentRepository.findById(appointmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Appointment not found with id: " + appointmentId));
+        appointment.cancel();
+        // Rely on JPA dirty checking within the active transaction instead of calling save().
+        return toResponse(appointment);
     }
 
     private static boolean isBookedSlotConflict(DataIntegrityViolationException ex) {

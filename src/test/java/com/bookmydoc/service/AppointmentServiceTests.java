@@ -26,6 +26,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Optional;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
@@ -183,6 +184,113 @@ class AppointmentServiceTests {
         assertThatThrownBy(() -> appointmentService.bookAppointment(
                 new BookAppointmentRequest(DOCTOR_ID, PATIENT_ID, FUTURE_SLOT)
         )).isSameAs(differentSqlState);
+    }
+
+    @Test
+    void getPatientAppointmentsReturnsMappedHistoryInRepositoryOrder() {
+        Doctor doctor = doctorWithId(DOCTOR_ID);
+        Patient patient = patientWithId(PATIENT_ID);
+        LocalDateTime earlier = LocalDateTime.of(2027, 1, 10, 11, 0);
+        LocalDateTime later = LocalDateTime.of(2027, 1, 11, 15, 30);
+        Instant firstCreated = Instant.parse("2027-01-10T04:31:00Z");
+        Instant secondCreated = Instant.parse("2027-01-10T04:32:00Z");
+        Appointment cancelled = appointmentWithId(301L, doctor, patient, earlier, AppointmentStatus.CANCELLED, firstCreated);
+        Appointment booked = appointmentWithId(302L, doctor, patient, later, AppointmentStatus.BOOKED, secondCreated);
+        when(appointmentRepository.findByPatientIdOrderByAppointmentTimeDesc(PATIENT_ID))
+                .thenReturn(List.of(booked, cancelled));
+
+        List<AppointmentResponse> history = appointmentService.getPatientAppointments(PATIENT_ID);
+
+        assertThat(history).containsExactly(
+                new AppointmentResponse(302L, DOCTOR_ID, PATIENT_ID, later, AppointmentStatus.BOOKED, secondCreated),
+                new AppointmentResponse(301L, DOCTOR_ID, PATIENT_ID, earlier, AppointmentStatus.CANCELLED, firstCreated)
+        );
+        verify(appointmentRepository).findByPatientIdOrderByAppointmentTimeDesc(PATIENT_ID);
+        verifyNoInteractions(doctorRepository, patientRepository);
+        verifyNoMoreInteractions(appointmentRepository);
+    }
+
+    @Test
+    void getPatientAppointmentsReturnsEmptyListWhenNoHistoryExists() {
+        when(appointmentRepository.findByPatientIdOrderByAppointmentTimeDesc(PATIENT_ID))
+                .thenReturn(List.of());
+
+        assertThat(appointmentService.getPatientAppointments(PATIENT_ID)).isEmpty();
+        verify(appointmentRepository).findByPatientIdOrderByAppointmentTimeDesc(PATIENT_ID);
+        verifyNoInteractions(doctorRepository, patientRepository);
+        verifyNoMoreInteractions(appointmentRepository);
+    }
+
+    @Test
+    void cancelAppointmentTransitionsStatusWithoutCallingSaveOrDelete() {
+        Instant createdAt = Instant.parse("2027-01-10T04:30:05Z");
+        Appointment appointment = appointmentWithId(
+                303L,
+                doctorWithId(DOCTOR_ID),
+                patientWithId(PATIENT_ID),
+                FUTURE_SLOT,
+                AppointmentStatus.BOOKED,
+                createdAt
+        );
+        when(appointmentRepository.findById(303L)).thenReturn(Optional.of(appointment));
+
+        AppointmentResponse response = appointmentService.cancelAppointment(303L);
+
+        assertThat(response).isEqualTo(
+                new AppointmentResponse(303L, DOCTOR_ID, PATIENT_ID, FUTURE_SLOT, AppointmentStatus.CANCELLED, createdAt)
+        );
+        assertThat(appointment.getStatus()).isEqualTo(AppointmentStatus.CANCELLED);
+        verify(appointmentRepository).findById(303L);
+        verifyNoMoreInteractions(appointmentRepository);
+        verifyNoInteractions(doctorRepository, patientRepository);
+    }
+
+    @Test
+    void cancelAppointmentThrowsWhenAppointmentIsMissing() {
+        when(appointmentRepository.findById(999L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> appointmentService.cancelAppointment(999L))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessage("Appointment not found with id: 999");
+        verify(appointmentRepository).findById(999L);
+        verifyNoMoreInteractions(appointmentRepository);
+        verifyNoInteractions(doctorRepository, patientRepository);
+    }
+
+    @Test
+    void cancelAppointmentIsIdempotentWhenAlreadyCancelled() {
+        Instant createdAt = Instant.parse("2027-01-10T04:30:05Z");
+        Appointment appointment = appointmentWithId(
+                304L,
+                doctorWithId(DOCTOR_ID),
+                patientWithId(PATIENT_ID),
+                FUTURE_SLOT,
+                AppointmentStatus.CANCELLED,
+                createdAt
+        );
+        when(appointmentRepository.findById(304L)).thenReturn(Optional.of(appointment));
+
+        AppointmentResponse response = appointmentService.cancelAppointment(304L);
+
+        assertThat(response.status()).isEqualTo(AppointmentStatus.CANCELLED);
+        assertThat(appointment.getStatus()).isEqualTo(AppointmentStatus.CANCELLED);
+        verify(appointmentRepository).findById(304L);
+        verifyNoMoreInteractions(appointmentRepository);
+        verifyNoInteractions(doctorRepository, patientRepository);
+    }
+
+    private static Appointment appointmentWithId(
+            Long id,
+            Doctor doctor,
+            Patient patient,
+            LocalDateTime slot,
+            AppointmentStatus status,
+            Instant createdAt
+    ) {
+        Appointment appointment = new Appointment(doctor, patient, slot, status);
+        ReflectionTestUtils.setField(appointment, "id", id);
+        ReflectionTestUtils.setField(appointment, "createdAt", createdAt);
+        return appointment;
     }
 
     private static DataIntegrityViolationException dataIntegrityViolation(String sqlState, String constraintName) {
