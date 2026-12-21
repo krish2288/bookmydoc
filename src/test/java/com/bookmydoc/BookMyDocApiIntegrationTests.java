@@ -121,6 +121,94 @@ class BookMyDocApiIntegrationTests {
     }
 
     @Test
+    void doctorEndpointsSupportPaginationSortingFilteringAndOutOfRangePage() {
+        ResponseEntity<List<DoctorResponse>> unpaged =
+                restTemplate.exchange("/doctors", HttpMethod.GET, null, DOCTOR_LIST);
+        assertThat(unpaged.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(unpaged.getBody()).hasSize(5);
+        assertThat(unpaged.getHeaders().containsKey("X-Total-Count")).isFalse();
+
+        ResponseEntity<List<DoctorResponse>> page0 =
+                restTemplate.exchange("/doctors?page=0&size=2", HttpMethod.GET, null, DOCTOR_LIST);
+        assertThat(page0.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(page0.getHeaders().getFirst("X-Total-Count")).isEqualTo("5");
+        assertThat(page0.getHeaders().getFirst("X-Total-Pages")).isEqualTo("3");
+        assertThat(page0.getHeaders().getFirst("X-Page")).isEqualTo("0");
+        assertThat(page0.getHeaders().getFirst("X-Page-Size")).isEqualTo("2");
+        assertThat(page0.getBody()).hasSize(2);
+
+        ResponseEntity<List<DoctorResponse>> page2 =
+                restTemplate.exchange("/doctors?page=2&size=2", HttpMethod.GET, null, DOCTOR_LIST);
+        assertThat(page2.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(page2.getHeaders().getFirst("X-Page")).isEqualTo("2");
+        assertThat(page2.getBody()).hasSize(1);
+        assertThat(page2.getBody().getFirst().id())
+                .isNotIn(page0.getBody().stream().map(DoctorResponse::id).toList());
+
+        ResponseEntity<List<DoctorResponse>> sortedAsc =
+                restTemplate.exchange("/doctors?sort=consultationFee,asc", HttpMethod.GET, null, DOCTOR_LIST);
+        assertThat(sortedAsc.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(sortedAsc.getHeaders().containsKey("X-Total-Count")).isFalse();
+        assertThat(sortedAsc.getBody())
+                .extracting(d -> d.consultationFee().intValueExact())
+                .containsExactly(700, 800, 1000, 1100, 1200);
+
+        ResponseEntity<List<DoctorResponse>> combined = restTemplate.exchange(
+                "/doctors?specialty={specialty}&page=0&size=2&sort=experienceYears,desc",
+                HttpMethod.GET,
+                null,
+                DOCTOR_LIST,
+                "  Cardiology  "
+        );
+        assertThat(combined.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(combined.getHeaders().getFirst("X-Total-Count")).isEqualTo("2");
+        assertThat(combined.getHeaders().getFirst("X-Total-Pages")).isEqualTo("1");
+        assertThat(combined.getHeaders().getFirst("X-Page")).isEqualTo("0");
+        assertThat(combined.getHeaders().getFirst("X-Page-Size")).isEqualTo("2");
+        assertThat(combined.getBody())
+                .extracting(DoctorResponse::experienceYears)
+                .containsExactly(12, 8);
+        assertThat(combined.getBody())
+                .extracting(DoctorResponse::specialty)
+                .containsOnly("Cardiology");
+
+        ResponseEntity<List<DoctorResponse>> outOfRange =
+                restTemplate.exchange("/doctors?page=99&size=2", HttpMethod.GET, null, DOCTOR_LIST);
+        assertThat(outOfRange.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(outOfRange.getHeaders().getFirst("X-Total-Count")).isEqualTo("5");
+        assertThat(outOfRange.getHeaders().getFirst("X-Total-Pages")).isEqualTo("3");
+        assertThat(outOfRange.getHeaders().getFirst("X-Page")).isEqualTo("99");
+        assertThat(outOfRange.getHeaders().getFirst("X-Page-Size")).isEqualTo("2");
+        assertThat(outOfRange.getBody()).isEmpty();
+
+        ResponseEntity<ProblemDetail> badSort =
+                restTemplate.getForEntity("/doctors?sort=unknownField,asc", ProblemDetail.class);
+        assertThat(badSort.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(badSort.getBody()).isNotNull();
+        assertThat(badSort.getBody().getStatus()).isEqualTo(400);
+
+        ResponseEntity<ProblemDetail> badSize =
+                restTemplate.getForEntity("/doctors?size=101", ProblemDetail.class);
+        assertThat(badSize.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(badSize.getBody()).isNotNull();
+        assertThat(badSize.getBody().getStatus()).isEqualTo(400);
+
+        ResponseEntity<ProblemDetail> overflowOffset =
+                restTemplate.getForEntity("/doctors?page=2147483647&size=2", ProblemDetail.class);
+        assertThat(overflowOffset.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(overflowOffset.getBody()).isNotNull();
+        assertThat(overflowOffset.getBody().getStatus()).isEqualTo(400);
+
+        for (String query : List.of("page=", "size=", "page=&size=2")) {
+            ResponseEntity<ProblemDetail> emptyParam =
+                    restTemplate.getForEntity("/doctors?" + query, ProblemDetail.class);
+            assertThat(emptyParam.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(emptyParam.getBody()).isNotNull();
+            assertThat(emptyParam.getBody().getStatus()).isEqualTo(400);
+        }
+    }
+
+    @Test
     void appointmentLifecycleSupportsBookingConflictHistoryCancelAndRebook() {
         Doctor doctor = doctorRepository.findAll().getFirst();
         Patient patient = patientRepository.findAll().getFirst();

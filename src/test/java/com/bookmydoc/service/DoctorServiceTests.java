@@ -19,6 +19,11 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
@@ -84,6 +89,44 @@ class DoctorServiceTests {
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessage("Doctor not found with id: 99");
         verify(doctorRepository).findById(99L);
+        verifyNoMoreInteractions(doctorRepository);
+    }
+
+    @Test
+    void getDoctorsWithSortDelegatesSortedRepositoryCalls() {
+        Sort sort = Sort.by(Sort.Direction.ASC, "consultationFee");
+        Doctor doctor = doctorWithId(7L, "Dr. Asha Nair", "Cardiology", "1200.00", 12);
+        when(doctorRepository.findAll(sort)).thenReturn(List.of(doctor));
+        when(doctorRepository.findBySpecialtyIgnoreCase("cardiology", sort)).thenReturn(List.of(doctor));
+
+        assertThat(doctorService.getDoctors("   ", sort)).hasSize(1);
+        assertThat(doctorService.getDoctors("  cardiology  ", sort)).hasSize(1);
+        verify(doctorRepository).findAll(sort);
+        verify(doctorRepository).findBySpecialtyIgnoreCase("cardiology", sort);
+        verifyNoMoreInteractions(doctorRepository);
+    }
+
+    @Test
+    void getDoctorsWithPageableDelegatesAndPreservesPageMetadata() {
+        Pageable pageable = PageRequest.of(1, 2, Sort.by(Sort.Direction.DESC, "experienceYears"));
+        Pageable filteredPageable = PageRequest.of(0, 2, Sort.by(Sort.Direction.DESC, "experienceYears"));
+        Doctor doctor = doctorWithId(7L, "Dr. Asha Nair", "Cardiology", "1200.00", 12);
+        when(doctorRepository.findAll(pageable)).thenReturn(new PageImpl<>(List.of(doctor), pageable, 5));
+        when(doctorRepository.findBySpecialtyIgnoreCase("Cardiology", filteredPageable))
+                .thenReturn(new PageImpl<>(List.of(doctor), filteredPageable, 2));
+
+        Page<DoctorResponse> allPage = doctorService.getDoctors(null, pageable);
+        Page<DoctorResponse> filteredPage = doctorService.getDoctors("  Cardiology  ", filteredPageable);
+
+        assertThat(allPage.getTotalElements()).isEqualTo(5);
+        assertThat(allPage.getTotalPages()).isEqualTo(3);
+        assertThat(allPage.getNumber()).isEqualTo(1);
+        assertThat(allPage.getSize()).isEqualTo(2);
+        assertThat(allPage.getContent()).extracting(DoctorResponse::id).containsExactly(7L);
+        assertThat(filteredPage.getTotalElements()).isEqualTo(2);
+        assertThat(filteredPage.getTotalPages()).isEqualTo(1);
+        verify(doctorRepository).findAll(pageable);
+        verify(doctorRepository).findBySpecialtyIgnoreCase("Cardiology", filteredPageable);
         verifyNoMoreInteractions(doctorRepository);
     }
 
