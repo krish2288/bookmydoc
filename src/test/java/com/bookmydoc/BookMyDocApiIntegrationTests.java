@@ -1,0 +1,346 @@
+package com.bookmydoc;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+
+import com.bookmydoc.dto.AppointmentResponse;
+import com.bookmydoc.dto.BookAppointmentRequest;
+import com.bookmydoc.dto.DoctorResponse;
+import com.bookmydoc.entity.AppointmentStatus;
+import com.bookmydoc.entity.Doctor;
+import com.bookmydoc.entity.Patient;
+import com.bookmydoc.repository.DoctorRepository;
+import com.bookmydoc.repository.PatientRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.web.client.RestTemplateBuilderConfigurer;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.web.client.RestTemplateBuilder;
+import org.springframework.context.annotation.Bean;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class BookMyDocApiIntegrationTests {
+
+    private static final Duration HTTP_CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration HTTP_READ_TIMEOUT = Duration.ofSeconds(10);
+    private static final long START_TIMEOUT_SECONDS = 5;
+    // Exceeds connect + read timeout (15s) to leave scheduling margin before failing on a stuck request.
+    private static final long REQUEST_FUTURE_TIMEOUT_SECONDS = 20;
+    private static final long SHUTDOWN_TIMEOUT_SECONDS = HTTP_CONNECT_TIMEOUT.plus(HTTP_READ_TIMEOUT).toSeconds();
+
+    private static final ParameterizedTypeReference<List<DoctorResponse>> DOCTOR_LIST =
+            new ParameterizedTypeReference<>() {};
+    private static final ParameterizedTypeReference<List<AppointmentResponse>> APPOINTMENT_LIST =
+            new ParameterizedTypeReference<>() {};
+
+    @Autowired
+    private TestRestTemplate restTemplate;
+
+    @Autowired
+    private DoctorRepository doctorRepository;
+
+    @Autowired
+    private PatientRepository patientRepository;
+
+    @Autowired
+    private Clock clinicClock;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Test
+    void doctorEndpointsListFilterRetrieveAndReturnNotFound() {
+        ResponseEntity<List<DoctorResponse>> allResponse =
+                restTemplate.exchange("/doctors", HttpMethod.GET, null, DOCTOR_LIST);
+        assertThat(allResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(allResponse.getHeaders().getContentType()).isNotNull();
+        assertThat(allResponse.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
+        assertThat(allResponse.getBody()).hasSize(5);
+
+        ResponseEntity<List<DoctorResponse>> filteredResponse = restTemplate.exchange(
+                "/doctors?specialty={specialty}",
+                HttpMethod.GET,
+                null,
+                DOCTOR_LIST,
+                "  cardiology  "
+        );
+        assertThat(filteredResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(filteredResponse.getBody()).hasSize(2)
+                .extracting(DoctorResponse::specialty)
+                .containsOnly("Cardiology");
+
+        DoctorResponse seededDoctor = filteredResponse.getBody().getFirst();
+        ResponseEntity<DoctorResponse> byIdResponse =
+                restTemplate.getForEntity("/doctors/{id}", DoctorResponse.class, seededDoctor.id());
+        assertThat(byIdResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(byIdResponse.getBody()).isNotNull();
+        assertThat(byIdResponse.getBody().id()).isEqualTo(seededDoctor.id());
+        assertThat(byIdResponse.getBody().name()).isEqualTo(seededDoctor.name());
+        assertThat(byIdResponse.getBody().specialty()).isEqualTo(seededDoctor.specialty());
+        assertThat(byIdResponse.getBody().consultationFee()).isEqualByComparingTo(seededDoctor.consultationFee());
+        assertThat(byIdResponse.getBody().experienceYears()).isEqualTo(seededDoctor.experienceYears());
+
+        long missingDoctorId = Long.MAX_VALUE;
+        ResponseEntity<ProblemDetail> missingResponse =
+                restTemplate.getForEntity("/doctors/{id}", ProblemDetail.class, missingDoctorId);
+        assertThat(missingResponse.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(missingResponse.getHeaders().getContentType()).isNotNull();
+        assertThat(missingResponse.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .isTrue();
+        assertThat(missingResponse.getBody()).isNotNull();
+        assertThat(missingResponse.getBody().getStatus()).isEqualTo(404);
+        assertThat(missingResponse.getBody().getDetail()).isEqualTo("Doctor not found with id: " + missingDoctorId);
+    }
+
+    @Test
+    void appointmentLifecycleSupportsBookingConflictHistoryCancelAndRebook() {
+        Doctor doctor = doctorRepository.findAll().getFirst();
+        Patient patient = patientRepository.findAll().getFirst();
+        LocalDateTime slot = futureSlot(60, 12);
+        BookAppointmentRequest request = new BookAppointmentRequest(doctor.getId(), patient.getId(), slot);
+        List<Long> createdIds = new ArrayList<>();
+
+        try {
+            ResponseEntity<AppointmentResponse> bookedResponse =
+                    restTemplate.postForEntity("/appointments", request, AppointmentResponse.class);
+            assertThat(bookedResponse.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            AppointmentResponse firstBooking = bookedResponse.getBody();
+            assertThat(firstBooking).isNotNull();
+            createdIds.add(firstBooking.id());
+            assertThat(firstBooking.id()).isNotNull();
+            assertThat(firstBooking.doctorId()).isEqualTo(doctor.getId());
+            assertThat(firstBooking.patientId()).isEqualTo(patient.getId());
+            assertThat(firstBooking.appointmentTime()).isEqualTo(slot);
+            assertThat(firstBooking.status()).isEqualTo(AppointmentStatus.BOOKED);
+            assertThat(firstBooking.createdAt()).isNotNull();
+
+            ResponseEntity<ProblemDetail> duplicateResponse =
+                    restTemplate.postForEntity("/appointments", request, ProblemDetail.class);
+            assertThat(duplicateResponse.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(duplicateResponse.getHeaders().getContentType()).isNotNull();
+            assertThat(duplicateResponse.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .isTrue();
+            assertThat(duplicateResponse.getBody()).isNotNull();
+            assertThat(duplicateResponse.getBody().getStatus()).isEqualTo(409);
+            assertThat(duplicateResponse.getBody().getDetail()).isEqualTo("Selected doctor slot is already booked.");
+
+            ResponseEntity<List<AppointmentResponse>> historyBeforeCancel = restTemplate.exchange(
+                    "/appointments?patientId={patientId}",
+                    HttpMethod.GET,
+                    null,
+                    APPOINTMENT_LIST,
+                    patient.getId()
+            );
+            assertThat(historyBeforeCancel.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(historyBeforeCancel.getBody()).extracting(AppointmentResponse::id)
+                    .contains(firstBooking.id());
+
+            ResponseEntity<AppointmentResponse> cancelResponse = restTemplate.exchange(
+                    "/appointments/{id}",
+                    HttpMethod.DELETE,
+                    HttpEntity.EMPTY,
+                    AppointmentResponse.class,
+                    firstBooking.id()
+            );
+            assertThat(cancelResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(cancelResponse.getBody()).isNotNull();
+            assertThat(cancelResponse.getBody().id()).isEqualTo(firstBooking.id());
+            assertThat(cancelResponse.getBody().status()).isEqualTo(AppointmentStatus.CANCELLED);
+
+            ResponseEntity<AppointmentResponse> rebookedResponse =
+                    restTemplate.postForEntity("/appointments", request, AppointmentResponse.class);
+            assertThat(rebookedResponse.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            AppointmentResponse rebooked = rebookedResponse.getBody();
+            assertThat(rebooked).isNotNull();
+            createdIds.add(rebooked.id());
+            assertThat(rebooked.id()).isNotEqualTo(firstBooking.id());
+            assertThat(rebooked.status()).isEqualTo(AppointmentStatus.BOOKED);
+
+            ResponseEntity<List<AppointmentResponse>> historyAfterRebook = restTemplate.exchange(
+                    "/appointments?patientId={patientId}",
+                    HttpMethod.GET,
+                    null,
+                    APPOINTMENT_LIST,
+                    patient.getId()
+            );
+            assertThat(historyAfterRebook.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(historyAfterRebook.getBody())
+                    .filteredOn(a -> a.id().equals(firstBooking.id()))
+                    .extracting(AppointmentResponse::status)
+                    .containsExactly(AppointmentStatus.CANCELLED);
+            assertThat(historyAfterRebook.getBody())
+                    .filteredOn(a -> a.id().equals(rebooked.id()))
+                    .extracting(AppointmentResponse::status)
+                    .containsExactly(AppointmentStatus.BOOKED);
+
+            List<Map<String, Object>> persistedRows = jdbcTemplate.queryForList(
+                    "SELECT id, status FROM appointments WHERE id IN (?, ?) ORDER BY id",
+                    firstBooking.id(),
+                    rebooked.id()
+            );
+            assertThat(persistedRows).hasSize(2);
+            assertThat(persistedRows)
+                    .extracting(row -> row.get("id"), row -> row.get("status"))
+                    .containsExactlyInAnyOrder(
+                            tuple(firstBooking.id(), "CANCELLED"),
+                            tuple(rebooked.id(), "BOOKED")
+                    );
+            Integer activeCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM appointments WHERE doctor_id = ? AND appointment_time = ? AND status = 'BOOKED'",
+                    Integer.class,
+                    doctor.getId(),
+                    slot
+            );
+            assertThat(activeCount).isEqualTo(1);
+        } finally {
+            deleteAppointments(createdIds);
+        }
+    }
+
+    @Test
+    void concurrentHttpBookingsAllowExactlyOneCreatedAndOneConflict() throws Exception {
+        Doctor doctor = doctorRepository.findAll().getFirst();
+        List<Patient> patients = patientRepository.findAll();
+        assertThat(patients).hasSizeGreaterThanOrEqualTo(2);
+        LocalDateTime slot = futureSlot(75, 14);
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ConcurrentLinkedQueue<Long> createdIds = new ConcurrentLinkedQueue<>();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            Future<ResponseEntity<String>> firstFuture = executor.submit(
+                    bookingTask(new BookAppointmentRequest(doctor.getId(), patients.get(0).getId(), slot), ready, start, createdIds)
+            );
+            Future<ResponseEntity<String>> secondFuture = executor.submit(
+                    bookingTask(new BookAppointmentRequest(doctor.getId(), patients.get(1).getId(), slot), ready, start, createdIds)
+            );
+
+            assertThat(ready.await(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            List<ResponseEntity<String>> responses = List.of(
+                    firstFuture.get(REQUEST_FUTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    secondFuture.get(REQUEST_FUTURE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            );
+
+            List<ResponseEntity<String>> createdResponses = responses.stream()
+                    .filter(r -> r.getStatusCode().equals(HttpStatus.CREATED))
+                    .toList();
+            List<ResponseEntity<String>> conflictResponses = responses.stream()
+                    .filter(r -> r.getStatusCode().equals(HttpStatus.CONFLICT))
+                    .toList();
+
+            assertThat(createdResponses).hasSize(1);
+            AppointmentResponse created = objectMapper.readValue(
+                    createdResponses.getFirst().getBody(),
+                    AppointmentResponse.class
+            );
+            assertThat(created.id()).isNotNull();
+            assertThat(created.createdAt()).isNotNull();
+            assertThat(created.status()).isEqualTo(AppointmentStatus.BOOKED);
+
+            assertThat(conflictResponses).hasSize(1);
+            ResponseEntity<String> conflict = conflictResponses.getFirst();
+            assertThat(conflict.getHeaders().getContentType()).isNotNull();
+            assertThat(conflict.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .isTrue();
+            assertThat(conflict.getBody()).doesNotContain("uq_doctor_booked_slot");
+            ProblemDetail problem = objectMapper.readValue(conflict.getBody(), ProblemDetail.class);
+            assertThat(problem.getStatus()).isEqualTo(409);
+            assertThat(problem.getDetail()).isEqualTo("Selected doctor slot is already booked.");
+
+            Integer activeCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM appointments WHERE doctor_id = ? AND appointment_time = ? AND status = 'BOOKED'",
+                    Integer.class,
+                    doctor.getId(),
+                    slot
+            );
+            assertThat(activeCount).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+            boolean terminated = executor.awaitTermination(SHUTDOWN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            // Delete exact recorded IDs before asserting termination so completed requests do not leak rows.
+            // A client timeout does not stop server-side commit work; an unreturned write cannot be cleaned by ID here.
+            deleteAppointments(createdIds);
+            assertThat(terminated).isTrue();
+        }
+    }
+
+    private Callable<ResponseEntity<String>> bookingTask(
+            BookAppointmentRequest request,
+            CountDownLatch ready,
+            CountDownLatch start,
+            ConcurrentLinkedQueue<Long> createdIds
+    ) {
+        return () -> {
+            ready.countDown();
+            if (!start.await(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting for concurrent start signal.");
+            }
+            ResponseEntity<String> response = restTemplate.postForEntity("/appointments", request, String.class);
+            if (response.getStatusCode().equals(HttpStatus.CREATED) && response.getBody() != null) {
+                AppointmentResponse created = objectMapper.readValue(response.getBody(), AppointmentResponse.class);
+                if (created.id() != null) {
+                    createdIds.add(created.id());
+                }
+            }
+            return response;
+        };
+    }
+
+    private LocalDateTime futureSlot(int daysAhead, int hour) {
+        return LocalDateTime.now(clinicClock)
+                .plusDays(daysAhead)
+                .withHour(hour)
+                .withMinute(0)
+                .withSecond(0)
+                .withNano(0);
+    }
+
+    private void deleteAppointments(Collection<Long> ids) {
+        for (Long id : ids) {
+            jdbcTemplate.update("DELETE FROM appointments WHERE id = ?", id);
+        }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class HttpTimeoutConfiguration {
+
+        @Bean
+        RestTemplateBuilder restTemplateBuilder(RestTemplateBuilderConfigurer configurer) {
+            return configurer.configure(new RestTemplateBuilder())
+                    .connectTimeout(HTTP_CONNECT_TIMEOUT)
+                    .readTimeout(HTTP_READ_TIMEOUT);
+        }
+    }
+}
