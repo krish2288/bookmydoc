@@ -103,7 +103,64 @@ For runnable request examples and assertions covering every endpoint (including 
 2. Run the folders in order: **Doctors → Availability → Appointments → Reporting → Error Cases**. `List doctors` captures `doctorId`, the pre-request script sets future `Asia/Kolkata` values for `availabilityDate` and `appointmentTime`, and `Book appointment` captures `appointmentId`.
 3. `Rebook cancelled slot` leaves an active `BOOKED` appointment. Before rerunning, cancel it with `DELETE /appointments/{{appointmentId}}` or change `availabilityDate` and `appointmentTime` to another unbooked future date.
 
+### Application Workflow
+
+```mermaid
+flowchart TD
+    Start["App startup"] --> Flyway["Flyway V1 schema and V2 seed data"]
+    Flyway --> Browse["GET /doctors or GET /doctors/{id}"]
+    Browse -.->|"optional, advisory only"| Avail["GET /doctors/{id}/availability?date=..."]
+    Browse --> Book["POST /appointments"]
+    Avail -.->|"suggests unbooked slots"| Book
+    Book --> Valid{"Valid body and future IST time?"}
+    Valid -- No --> E400["400 Bad Request"]
+    Valid -- Yes --> Refs{"Doctor and patient exist?"}
+    Refs -- No --> E404["404 Not Found"]
+    Refs -- Yes --> Insert["INSERT BOOKED via saveAndFlush()"]
+    Insert --> Slot{"uq_doctor_booked_slot conflict?"}
+    Slot -- Yes --> E409["409 Conflict"]
+    Slot -- No --> Created["201 Created (BOOKED)"]
+    Created --> History["GET /appointments?patientId={id}"]
+    Created --> Cancel["DELETE /appointments/{id}"]
+    Cancel -- Missing --> E404
+    Cancel -- Found --> Cancelled["200 OK (CANCELLED, row kept)"]
+    Cancelled --> History
+    Cancelled -->|"slot released"| Book
+```
+
 ## Schema and Concurrent Double Booking
+
+### Entity Relationship Diagram
+
+```mermaid
+erDiagram
+    doctors ||--o{ appointments : "doctor_id (RESTRICT)"
+    patients ||--o{ appointments : "patient_id (RESTRICT)"
+
+    doctors {
+        bigint id PK "identity"
+        varchar name "100, NOT NULL"
+        varchar specialty "100, NOT NULL"
+        numeric consultation_fee "10,2, NOT NULL, >= 0"
+        integer experience_years "NOT NULL, >= 0"
+    }
+
+    patients {
+        bigint id PK "identity"
+        varchar name "100, NOT NULL"
+        varchar phone "20, NOT NULL"
+        varchar email "255, NOT NULL"
+    }
+
+    appointments {
+        bigint id PK "identity"
+        bigint doctor_id FK "NOT NULL, ON DELETE RESTRICT"
+        bigint patient_id FK "NOT NULL, ON DELETE RESTRICT"
+        timestamp appointment_time "WITHOUT TIME ZONE, NOT NULL"
+        varchar status "20, NOT NULL, BOOKED or CANCELLED"
+        timestamptz created_at "NOT NULL, DEFAULT CURRENT_TIMESTAMP"
+    }
+```
 
 Flyway manages three tables (`src/main/resources/db/migration/V1__create_tables.sql`):
 
@@ -121,6 +178,35 @@ CREATE UNIQUE INDEX uq_doctor_booked_slot
 There is no check-before-insert query or application lock. When two requests target the same doctor and slot at once, both call `saveAndFlush()` inside `@Transactional`. PostgreSQL admits one row and rejects the other with SQLState `23505` on `uq_doctor_booked_slot`. `AppointmentService` translates only that exact SQLState and constraint match into `BookingConflictException` (`HTTP 409`); other integrity errors propagate unchanged.
 
 `DELETE /appointments/{id}` performs soft cancellation by updating `status` to `CANCELLED` (via JPA dirty checking; repeated calls are idempotent). Because `CANCELLED` rows fall outside the `WHERE status = 'BOOKED'` index predicate, the original record remains in patient history while the slot becomes bookable again.
+
+### Concurrent Booking Sequence
+
+```mermaid
+sequenceDiagram
+    participant CA as Client A
+    participant CB as Client B
+    participant App as Spring Boot API
+    participant DB as PostgreSQL (uq_doctor_booked_slot)
+
+    par Simultaneous requests for same doctor and slot
+        CA->>App: POST /appointments (Tx A)
+        App->>DB: saveAndFlush() INSERT BOOKED (Tx A)
+    and
+        CB->>App: POST /appointments (Tx B)
+        App->>DB: saveAndFlush() INSERT BOOKED (Tx B)
+    end
+
+    Note over App,DB: Illustrative example (Tx A wins) — either transaction can win
+
+    DB-->>App: Tx A insert succeeds
+    App->>DB: Commit Tx A
+    App-->>CA: 201 Created
+
+    DB-->>App: Tx B rejected (SQLState 23505 on uq_doctor_booked_slot)
+    Note over App: Translated to BookingConflictException
+    App->>DB: Roll back Tx B
+    App-->>CB: 409 Conflict
+```
 
 ## Tests, Assumptions, and Scope
 
