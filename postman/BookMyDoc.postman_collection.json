@@ -1,0 +1,740 @@
+{
+  "info": {
+    "_postman_id": "7f3c9b2e-5d1a-4c8f-9e2b-3a6d4f8c1e01",
+    "name": "BookMyDoc API",
+    "description": "Runnable Postman Collection v2.1 for the BookMyDoc REST API.\n\nQuick start:\n1. Start PostgreSQL and the API (for example: `docker compose --profile app up -d --build --wait`).\n2. Check `patientId` in the collection Variables tab. It defaults to `1` (the first seeded patient on a fresh database, since no patient-listing endpoint exists). If your local database volume was reused and identity IDs differ, run `SELECT id FROM patients ORDER BY id;` and update `patientId`.\n3. Run the collection in order (Doctors -> Availability -> Appointments -> Reporting -> Error Cases). `List doctors` captures `doctorId`, the collection pre-request script generates `availabilityDate` and `appointmentTime` in `Asia/Kolkata` (refreshing expired values while preserving explicit future overrides), and `Book appointment` captures `appointmentId`.\n4. Note: `Rebook cancelled slot` creates an active `BOOKED` appointment (`appointmentId`). Before rerunning, cancel it via `DELETE /appointments/{{appointmentId}}` or set `availabilityDate` and `appointmentTime` to a different unbooked future date.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const istTimestamp = (ms) => {",
+          "    const parts = Object.fromEntries(",
+          "        new Intl.DateTimeFormat('en-US', {",
+          "            timeZone: 'Asia/Kolkata',",
+          "            hourCycle: 'h23',",
+          "            year: 'numeric',",
+          "            month: '2-digit',",
+          "            day: '2-digit',",
+          "            hour: '2-digit',",
+          "            minute: '2-digit',",
+          "            second: '2-digit'",
+          "        }).formatToParts(new Date(ms)).map(p => [p.type, p.value])",
+          "    );",
+          "    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;",
+          "};",
+          "const nowIst = istTimestamp(Date.now());",
+          "const today = nowIst.slice(0, 10);",
+          "const tomorrow = istTimestamp(Date.now() + 24 * 60 * 60 * 1000).slice(0, 10);",
+          "if (!pm.variables.get('slotInitialized')) {",
+          "    const curDate = pm.variables.get('availabilityDate');",
+          "    if (!curDate || curDate <= today) {",
+          "        pm.variables.set('availabilityDate', tomorrow);",
+          "        pm.collectionVariables.set('availabilityDate', tomorrow);",
+          "    }",
+          "    const curTime = pm.variables.get('appointmentTime');",
+          "    if (!curTime || curTime <= nowIst) {",
+          "        pm.variables.set('appointmentTime', `${tomorrow}T10:00:00`);",
+          "        pm.collectionVariables.set('appointmentTime', `${tomorrow}T10:00:00`);",
+          "    }",
+          "    pm.variables.set('slotInitialized', 'true');",
+          "}"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "doctorId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "patientId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "appointmentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "appointmentTime",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "availabilityDate",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Doctors",
+      "item": [
+        {
+          "name": "List doctors",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns non-empty doctor list with expected fields', () => {",
+                  "    pm.expect(body).to.be.an('array').and.not.be.empty;",
+                  "    pm.expect(body[0]).to.include.all.keys('id', 'name', 'specialty', 'consultationFee', 'experienceYears');",
+                  "});",
+                  "pm.variables.set('doctorId', String(body[0].id));",
+                  "pm.collectionVariables.set('doctorId', String(body[0].id));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/doctors",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doctors"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Filter doctors by specialty",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns matching specialty case-insensitively', () => {",
+                  "    pm.expect(body).to.be.an('array').and.not.be.empty;",
+                  "    body.forEach(d => pm.expect(d.specialty.toLowerCase()).to.eql('cardiology'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/doctors?specialty=cardiology",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doctors"
+              ],
+              "query": [
+                {
+                  "key": "specialty",
+                  "value": "cardiology"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get doctor by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns requested doctor', () => {",
+                  "    pm.expect(body.id).to.eql(Number(pm.variables.get('doctorId')));",
+                  "    pm.expect(body).to.include.all.keys('id', 'name', 'specialty', 'consultationFee', 'experienceYears');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/doctors/{{doctorId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doctors",
+                "{{doctorId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Paginated doctors",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Respects page size and returns pagination headers', () => {",
+                  "    pm.expect(body).to.be.an('array');",
+                  "    pm.expect(body.length).to.be.at.most(2);",
+                  "    pm.expect(pm.response.headers.get('X-Total-Count')).to.be.a('string').and.not.be.empty;",
+                  "    pm.expect(pm.response.headers.get('X-Total-Pages')).to.be.a('string').and.not.be.empty;",
+                  "    pm.expect(pm.response.headers.get('X-Page')).to.eql('0');",
+                  "    pm.expect(pm.response.headers.get('X-Page-Size')).to.eql('2');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/doctors?page=0&size=2",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doctors"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "size",
+                  "value": "2"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Sorted doctors",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Sorted by consultationFee ascending', () => {",
+                  "    pm.expect(body).to.be.an('array').and.not.be.empty;",
+                  "    for (let i = 1; i < body.length; i++) {",
+                  "        pm.expect(body[i].consultationFee).to.be.at.least(body[i - 1].consultationFee);",
+                  "    }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/doctors?sort=consultationFee,asc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doctors"
+              ],
+              "query": [
+                {
+                  "key": "sort",
+                  "value": "consultationFee,asc"
+                }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Availability",
+      "item": [
+        {
+          "name": "Get doctor availability",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const date = pm.variables.get('availabilityDate');",
+                  "const body = pm.response.json();",
+                  "const expected = [];",
+                  "for (let h = 9; h < 17; h++) {",
+                  "    const hh = String(h).padStart(2, '0');",
+                  "    expected.push(`${date}T${hh}:00:00`, `${date}T${hh}:30:00`);",
+                  "}",
+                  "pm.test('Returns all 16 ascending 30-minute slots', () => {",
+                  "    pm.expect(body).to.eql(expected);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/doctors/{{doctorId}}/availability?date={{availabilityDate}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doctors",
+                "{{doctorId}}",
+                "availability"
+              ],
+              "query": [
+                {
+                  "key": "date",
+                  "value": "{{availabilityDate}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Appointments",
+      "item": [
+        {
+          "name": "Book appointment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns created BOOKED appointment', () => {",
+                  "    pm.expect(body.id).to.be.a('number');",
+                  "    pm.expect(body.doctorId).to.eql(Number(pm.variables.get('doctorId')));",
+                  "    pm.expect(body.patientId).to.eql(Number(pm.variables.get('patientId')));",
+                  "    pm.expect(body.appointmentTime).to.eql(pm.variables.get('appointmentTime'));",
+                  "    pm.expect(body.status).to.eql('BOOKED');",
+                  "    pm.expect(body.createdAt).to.be.a('string').and.not.be.empty;",
+                  "});",
+                  "pm.variables.set('appointmentId', String(body.id));",
+                  "pm.collectionVariables.set('appointmentId', String(body.id));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"doctorId\": {{doctorId}},\n  \"patientId\": {{patientId}},\n  \"appointmentTime\": \"{{appointmentTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Duplicate booking conflict",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 409', () => pm.response.to.have.status(409));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns sanitized conflict ProblemDetail', () => {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "    pm.expect(body.status).to.eql(409);",
+                  "    pm.expect(body.detail).to.be.a('string').and.not.be.empty;",
+                  "    pm.expect(pm.response.text()).to.not.include('uq_doctor_booked_slot');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"doctorId\": {{doctorId}},\n  \"patientId\": {{patientId}},\n  \"appointmentTime\": \"{{appointmentTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get patient appointments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const id = Number(pm.variables.get('appointmentId'));",
+                  "pm.test('Includes booked appointment in patient history', () => {",
+                  "    pm.expect(body).to.be.an('array').and.not.be.empty;",
+                  "    const match = body.find(a => a.id === id);",
+                  "    pm.expect(match).to.be.an('object');",
+                  "    pm.expect(match.status).to.eql('BOOKED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/appointments?patientId={{patientId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ],
+              "query": [
+                {
+                  "key": "patientId",
+                  "value": "{{patientId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel appointment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Marks appointment as CANCELLED', () => {",
+                  "    pm.expect(body.id).to.eql(Number(pm.variables.get('appointmentId')));",
+                  "    pm.expect(body.status).to.eql('CANCELLED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/{{appointmentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "{{appointmentId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Rebook cancelled slot",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "const previousId = Number(pm.variables.get('appointmentId'));",
+                  "const body = pm.response.json();",
+                  "pm.test('Creates a new BOOKED appointment for the released slot', () => {",
+                  "    pm.expect(body.id).to.be.a('number').and.not.eql(previousId);",
+                  "    pm.expect(body.status).to.eql('BOOKED');",
+                  "    pm.expect(body.appointmentTime).to.eql(pm.variables.get('appointmentTime'));",
+                  "});",
+                  "pm.variables.set('appointmentId', String(body.id));",
+                  "pm.collectionVariables.set('appointmentId', String(body.id));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"doctorId\": {{doctorId}},\n  \"patientId\": {{patientId}},\n  \"appointmentTime\": \"{{appointmentTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Reporting",
+      "item": [
+        {
+          "name": "Doctor appointment counts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns counts sorted descending with id tie-breaker', () => {",
+                  "    pm.expect(body).to.be.an('array').and.not.be.empty;",
+                  "    body.forEach(item => pm.expect(item).to.include.all.keys('doctorId', 'doctorName', 'appointmentCount'));",
+                  "    for (let i = 1; i < body.length; i++) {",
+                  "        const prev = body[i - 1];",
+                  "        const curr = body[i];",
+                  "        pm.expect(curr.appointmentCount).to.be.at.most(prev.appointmentCount);",
+                  "        if (curr.appointmentCount === prev.appointmentCount) {",
+                  "            pm.expect(curr.doctorId).to.be.above(prev.doctorId);",
+                  "        }",
+                  "    }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/doctors/appointment-counts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doctors",
+                "appointment-counts"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Error Cases",
+      "item": [
+        {
+          "name": "Invalid booking request (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns validation ProblemDetail without rejected value', () => {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "    pm.expect(body.status).to.eql(400);",
+                  "    pm.expect(body.errors).to.include.all.keys('doctorId', 'appointmentTime');",
+                  "    pm.expect(pm.response.text()).to.not.include('-1');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"doctorId\": -1,\n  \"patientId\": {{patientId}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/appointments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Missing doctor (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 404', () => pm.response.to.have.status(404));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns not-found ProblemDetail', () => {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "    pm.expect(body.status).to.eql(404);",
+                  "    pm.expect(body.detail).to.be.a('string').and.not.be.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/doctors/9223372036854775807",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doctors",
+                "9223372036854775807"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Missing appointment (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 404', () => pm.response.to.have.status(404));",
+                  "const body = pm.response.json();",
+                  "pm.test('Returns not-found ProblemDetail', () => {",
+                  "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "    pm.expect(body.status).to.eql(404);",
+                  "    pm.expect(body.detail).to.be.a('string').and.not.be.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/appointments/9223372036854775807",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "appointments",
+                "9223372036854775807"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
