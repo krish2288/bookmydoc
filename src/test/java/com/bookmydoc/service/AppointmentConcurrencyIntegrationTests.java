@@ -2,6 +2,7 @@ package com.bookmydoc.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.bookmydoc.TestcontainersConfiguration;
 import com.bookmydoc.dto.AppointmentResponse;
 import com.bookmydoc.dto.BookAppointmentRequest;
 import com.bookmydoc.entity.AppointmentStatus;
@@ -23,8 +24,10 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+@Import(TestcontainersConfiguration.class)
 @SpringBootTest
 class AppointmentConcurrencyIntegrationTests {
 
