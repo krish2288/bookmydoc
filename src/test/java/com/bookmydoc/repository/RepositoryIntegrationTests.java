@@ -3,6 +3,7 @@ package com.bookmydoc.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.bookmydoc.dto.DoctorAppointmentCountResponse;
 import com.bookmydoc.entity.Appointment;
 import com.bookmydoc.entity.AppointmentStatus;
 import com.bookmydoc.entity.Doctor;
@@ -10,6 +11,7 @@ import com.bookmydoc.entity.Patient;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.Comparator;
 import java.util.List;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,9 @@ class RepositoryIntegrationTests {
 
     @Autowired
     private AppointmentRepository appointmentRepository;
+
+    @Autowired
+    private DoctorAppointmentCountRepository doctorAppointmentCountRepository;
 
     @Autowired
     private EntityManager entityManager;
@@ -170,6 +175,47 @@ class RepositoryIntegrationTests {
         assertThat(booked).containsExactlyInAnyOrder(
                 rangeStart,
                 LocalDateTime.of(2027, 4, 10, 16, 30)
+        );
+    }
+
+    @Test
+    void findDoctorAppointmentCountsExcludesCancelledAndOrdersDeterministically() {
+        List<Doctor> doctors = doctorRepository.findAll().stream()
+                .sorted(Comparator.comparing(Doctor::getId))
+                .toList();
+        assertThat(doctors).hasSize(5);
+        Patient patient = patientRepository.findAll().getFirst();
+
+        appointmentRepository.saveAndFlush(
+                new Appointment(doctors.get(0), patient, LocalDateTime.of(2027, 5, 1, 9, 0), AppointmentStatus.BOOKED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(doctors.get(0), patient, LocalDateTime.of(2027, 5, 1, 10, 0), AppointmentStatus.CANCELLED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(doctors.get(1), patient, LocalDateTime.of(2027, 5, 1, 9, 0), AppointmentStatus.BOOKED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(doctors.get(1), patient, LocalDateTime.of(2027, 5, 1, 10, 0), AppointmentStatus.BOOKED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(doctors.get(2), patient, LocalDateTime.of(2027, 5, 1, 9, 0), AppointmentStatus.BOOKED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(doctors.get(3), patient, LocalDateTime.of(2027, 5, 1, 9, 0), AppointmentStatus.CANCELLED)
+        );
+
+        entityManager.clear();
+
+        List<DoctorAppointmentCountResponse> counts =
+                doctorAppointmentCountRepository.findDoctorAppointmentCounts(AppointmentStatus.BOOKED);
+
+        assertThat(counts).containsExactly(
+                new DoctorAppointmentCountResponse(doctors.get(1).getId(), doctors.get(1).getName(), 2L),
+                new DoctorAppointmentCountResponse(doctors.get(0).getId(), doctors.get(0).getName(), 1L),
+                new DoctorAppointmentCountResponse(doctors.get(2).getId(), doctors.get(2).getName(), 1L),
+                new DoctorAppointmentCountResponse(doctors.get(3).getId(), doctors.get(3).getName(), 0L),
+                new DoctorAppointmentCountResponse(doctors.get(4).getId(), doctors.get(4).getName(), 0L)
         );
     }
 }

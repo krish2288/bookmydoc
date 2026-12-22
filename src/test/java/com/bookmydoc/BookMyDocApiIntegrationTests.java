@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import com.bookmydoc.dto.AppointmentResponse;
 import com.bookmydoc.dto.BookAppointmentRequest;
+import com.bookmydoc.dto.DoctorAppointmentCountResponse;
 import com.bookmydoc.dto.DoctorResponse;
 import com.bookmydoc.entity.AppointmentStatus;
 import com.bookmydoc.entity.Doctor;
@@ -17,6 +18,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -58,6 +60,8 @@ class BookMyDocApiIntegrationTests {
     private static final ParameterizedTypeReference<List<AppointmentResponse>> APPOINTMENT_LIST =
             new ParameterizedTypeReference<>() {};
     private static final ParameterizedTypeReference<List<LocalDateTime>> SLOT_LIST =
+            new ParameterizedTypeReference<>() {};
+    private static final ParameterizedTypeReference<List<DoctorAppointmentCountResponse>> APPOINTMENT_COUNT_LIST =
             new ParameterizedTypeReference<>() {};
 
     @Autowired
@@ -302,6 +306,66 @@ class BookMyDocApiIntegrationTests {
         } finally {
             deleteAppointments(createdIds);
         }
+    }
+
+    @Test
+    void doctorAppointmentCountsEndpointReportsBookedCountsOrderedHighestFirst() {
+        List<Doctor> doctors = doctorRepository.findAll().stream()
+                .sorted(Comparator.comparing(Doctor::getId))
+                .toList();
+        assertThat(doctors).hasSize(5);
+        Patient patient = patientRepository.findAll().getFirst();
+        List<Long> createdIds = new ArrayList<>();
+
+        try {
+            createdIds.add(bookViaHttp(doctors.get(1).getId(), patient.getId(), futureSlot(100, 9)));
+            createdIds.add(bookViaHttp(doctors.get(1).getId(), patient.getId(), futureSlot(100, 10)));
+            createdIds.add(bookViaHttp(doctors.get(0).getId(), patient.getId(), futureSlot(101, 9)));
+            createdIds.add(bookViaHttp(doctors.get(2).getId(), patient.getId(), futureSlot(102, 9)));
+            Long cancelledId = bookViaHttp(doctors.get(3).getId(), patient.getId(), futureSlot(103, 9));
+            createdIds.add(cancelledId);
+
+            ResponseEntity<AppointmentResponse> cancelled = restTemplate.exchange(
+                    "/appointments/{id}",
+                    HttpMethod.DELETE,
+                    HttpEntity.EMPTY,
+                    AppointmentResponse.class,
+                    cancelledId
+            );
+            assertThat(cancelled.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(cancelled.getBody().status()).isEqualTo(AppointmentStatus.CANCELLED);
+
+            ResponseEntity<List<DoctorAppointmentCountResponse>> countsResponse = restTemplate.exchange(
+                    "/doctors/appointment-counts",
+                    HttpMethod.GET,
+                    null,
+                    APPOINTMENT_COUNT_LIST
+            );
+            assertThat(countsResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(countsResponse.getHeaders().getContentType()).isNotNull();
+            assertThat(countsResponse.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON))
+                    .isTrue();
+            assertThat(countsResponse.getBody()).containsExactly(
+                    new DoctorAppointmentCountResponse(doctors.get(1).getId(), doctors.get(1).getName(), 2L),
+                    new DoctorAppointmentCountResponse(doctors.get(0).getId(), doctors.get(0).getName(), 1L),
+                    new DoctorAppointmentCountResponse(doctors.get(2).getId(), doctors.get(2).getName(), 1L),
+                    new DoctorAppointmentCountResponse(doctors.get(3).getId(), doctors.get(3).getName(), 0L),
+                    new DoctorAppointmentCountResponse(doctors.get(4).getId(), doctors.get(4).getName(), 0L)
+            );
+        } finally {
+            deleteAppointments(createdIds);
+        }
+    }
+
+    private Long bookViaHttp(Long doctorId, Long patientId, LocalDateTime slot) {
+        ResponseEntity<AppointmentResponse> response = restTemplate.postForEntity(
+                "/appointments",
+                new BookAppointmentRequest(doctorId, patientId, slot),
+                AppointmentResponse.class
+        );
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(response.getBody()).isNotNull();
+        return response.getBody().id();
     }
 
     @Test
