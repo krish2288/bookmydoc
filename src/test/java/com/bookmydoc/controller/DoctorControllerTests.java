@@ -15,6 +15,8 @@ import com.bookmydoc.dto.DoctorResponse;
 import com.bookmydoc.exception.ResourceNotFoundException;
 import com.bookmydoc.service.DoctorService;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -236,6 +238,73 @@ class DoctorControllerTests {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.detail").value("Invalid value for parameter 'page'."));
+        verifyNoInteractions(doctorService);
+    }
+
+    @Test
+    void getDoctorAvailabilityReturnsAscendingTimestamps() throws Exception {
+        LocalDate date = LocalDate.of(2027, 1, 5);
+        when(doctorService.getDoctorAvailability(7L, date)).thenReturn(List.of(
+                LocalDateTime.of(2027, 1, 5, 9, 0),
+                LocalDateTime.of(2027, 1, 5, 9, 30),
+                LocalDateTime.of(2027, 1, 5, 10, 0)
+        ));
+
+        mockMvc.perform(get("/doctors/7/availability").param("date", "2027-01-05"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[0]").value("2027-01-05T09:00:00"))
+                .andExpect(jsonPath("$[1]").value("2027-01-05T09:30:00"))
+                .andExpect(jsonPath("$[2]").value("2027-01-05T10:00:00"));
+        verify(doctorService).getDoctorAvailability(7L, date);
+    }
+
+    @Test
+    void getDoctorAvailabilityReturnsNotFoundWhenDoctorIsMissing() throws Exception {
+        LocalDate date = LocalDate.of(2027, 1, 5);
+        when(doctorService.getDoctorAvailability(99L, date))
+                .thenThrow(new ResourceNotFoundException("Doctor not found with id: 99"));
+
+        mockMvc.perform(get("/doctors/99/availability").param("date", "2027-01-05"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.detail").value("Doctor not found with id: 99"));
+        verify(doctorService).getDoctorAvailability(99L, date);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "''",
+            "'   '",
+            "not-a-date",
+            "05-01-2027",
+            "2027-02-29",
+            "2027-01-5"
+    })
+    void getDoctorAvailabilityRejectsInvalidDate(String badDate) throws Exception {
+        mockMvc.perform(get("/doctors/7/availability").param("date", badDate))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400));
+        verifyNoInteractions(doctorService);
+    }
+
+    @Test
+    void getDoctorAvailabilityRejectsMissingDateAndMalformedId() throws Exception {
+        mockMvc.perform(get("/doctors/7/availability"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value(containsString("date")));
+
+        mockMvc.perform(get("/doctors/bad-id/availability").param("date", "2027-01-05"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value("Invalid value for parameter 'id'."))
+                .andExpect(jsonPath("$.detail", not(containsString("bad-id"))));
         verifyNoInteractions(doctorService);
     }
 }

@@ -2,12 +2,15 @@ package com.bookmydoc.controller;
 
 import com.bookmydoc.dto.DoctorResponse;
 import com.bookmydoc.service.DoctorService;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -74,6 +77,14 @@ public class DoctorController {
     @GetMapping("/{id}")
     public DoctorResponse getDoctorById(@PathVariable Long id) {
         return doctorService.getDoctorById(id);
+    }
+
+    @GetMapping("/{id}/availability")
+    public List<LocalDateTime> getDoctorAvailability(
+            @PathVariable Long id,
+            @RequestParam("date") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date
+    ) {
+        return doctorService.getDoctorAvailability(id, date);
     }
 
     private static int parseIntParam(String value, String name) {

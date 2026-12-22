@@ -131,4 +131,45 @@ class RepositoryIntegrationTests {
                     assertThat(cve.getConstraintName()).isEqualTo("uq_doctor_booked_slot");
                 });
     }
+
+    @Test
+    void findAppointmentTimesFiltersByDoctorStatusAndHalfOpenRange() {
+        List<Doctor> doctors = doctorRepository.findAll();
+        List<Patient> patients = patientRepository.findAll();
+        Doctor target = doctors.get(0);
+        Doctor other = doctors.get(1);
+        Patient patient = patients.getFirst();
+
+        LocalDateTime rangeStart = LocalDateTime.of(2027, 4, 10, 9, 0);
+        LocalDateTime rangeEnd = LocalDateTime.of(2027, 4, 10, 17, 0);
+
+        appointmentRepository.saveAndFlush(
+                new Appointment(target, patient, rangeStart, AppointmentStatus.BOOKED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(target, patient, LocalDateTime.of(2027, 4, 10, 10, 0), AppointmentStatus.CANCELLED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(other, patient, LocalDateTime.of(2027, 4, 10, 11, 0), AppointmentStatus.BOOKED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(target, patient, rangeEnd, AppointmentStatus.BOOKED)
+        );
+        appointmentRepository.saveAndFlush(
+                new Appointment(target, patient, LocalDateTime.of(2027, 4, 10, 16, 30), AppointmentStatus.BOOKED)
+        );
+
+        entityManager.clear();
+
+        List<LocalDateTime> booked = appointmentRepository.findAppointmentTimesByDoctorAndStatusInRange(
+                target.getId(),
+                AppointmentStatus.BOOKED,
+                rangeStart,
+                rangeEnd
+        );
+        assertThat(booked).containsExactlyInAnyOrder(
+                rangeStart,
+                LocalDateTime.of(2027, 4, 10, 16, 30)
+        );
+    }
 }

@@ -57,6 +57,8 @@ class BookMyDocApiIntegrationTests {
             new ParameterizedTypeReference<>() {};
     private static final ParameterizedTypeReference<List<AppointmentResponse>> APPOINTMENT_LIST =
             new ParameterizedTypeReference<>() {};
+    private static final ParameterizedTypeReference<List<LocalDateTime>> SLOT_LIST =
+            new ParameterizedTypeReference<>() {};
 
     @Autowired
     private TestRestTemplate restTemplate;
@@ -205,6 +207,100 @@ class BookMyDocApiIntegrationTests {
             assertThat(emptyParam.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
             assertThat(emptyParam.getBody()).isNotNull();
             assertThat(emptyParam.getBody().getStatus()).isEqualTo(400);
+        }
+    }
+
+    @Test
+    void doctorAvailabilityReflectsBookingDoctorIsolationAndCancellation() {
+        List<Doctor> doctors = doctorRepository.findAll();
+        assertThat(doctors).hasSizeGreaterThanOrEqualTo(2);
+        Doctor target = doctors.get(0);
+        Doctor other = doctors.get(1);
+        Patient patient = patientRepository.findAll().getFirst();
+        LocalDateTime targetSlot = futureSlot(80, 10);
+        LocalDateTime otherDoctorSlot = targetSlot.plusMinutes(30);
+        String dateParam = targetSlot.toLocalDate().toString();
+        List<Long> createdIds = new ArrayList<>();
+
+        try {
+            ResponseEntity<List<LocalDateTime>> initial = restTemplate.exchange(
+                    "/doctors/{id}/availability?date={date}",
+                    HttpMethod.GET,
+                    null,
+                    SLOT_LIST,
+                    target.getId(),
+                    dateParam
+            );
+            assertThat(initial.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(initial.getBody()).hasSize(16);
+            assertThat(initial.getBody()).contains(targetSlot, otherDoctorSlot);
+
+            ResponseEntity<AppointmentResponse> booked = restTemplate.postForEntity(
+                    "/appointments",
+                    new BookAppointmentRequest(target.getId(), patient.getId(), targetSlot),
+                    AppointmentResponse.class
+            );
+            assertThat(booked.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            createdIds.add(booked.getBody().id());
+
+            ResponseEntity<AppointmentResponse> otherBooked = restTemplate.postForEntity(
+                    "/appointments",
+                    new BookAppointmentRequest(other.getId(), patient.getId(), otherDoctorSlot),
+                    AppointmentResponse.class
+            );
+            assertThat(otherBooked.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            createdIds.add(otherBooked.getBody().id());
+
+            ResponseEntity<List<LocalDateTime>> afterBooking = restTemplate.exchange(
+                    "/doctors/{id}/availability?date={date}",
+                    HttpMethod.GET,
+                    null,
+                    SLOT_LIST,
+                    target.getId(),
+                    dateParam
+            );
+            assertThat(afterBooking.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(afterBooking.getBody()).hasSize(15)
+                    .doesNotContain(targetSlot)
+                    .contains(otherDoctorSlot);
+
+            ResponseEntity<AppointmentResponse> cancelled = restTemplate.exchange(
+                    "/appointments/{id}",
+                    HttpMethod.DELETE,
+                    HttpEntity.EMPTY,
+                    AppointmentResponse.class,
+                    booked.getBody().id()
+            );
+            assertThat(cancelled.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(cancelled.getBody().status()).isEqualTo(AppointmentStatus.CANCELLED);
+
+            ResponseEntity<List<LocalDateTime>> afterCancel = restTemplate.exchange(
+                    "/doctors/{id}/availability?date={date}",
+                    HttpMethod.GET,
+                    null,
+                    SLOT_LIST,
+                    target.getId(),
+                    dateParam
+            );
+            assertThat(afterCancel.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(afterCancel.getBody()).hasSize(16).contains(targetSlot, otherDoctorSlot);
+
+            ResponseEntity<ProblemDetail> missingDoctor = restTemplate.getForEntity(
+                    "/doctors/{id}/availability?date={date}",
+                    ProblemDetail.class,
+                    Long.MAX_VALUE,
+                    dateParam
+            );
+            assertThat(missingDoctor.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+
+            ResponseEntity<ProblemDetail> invalidDate = restTemplate.getForEntity(
+                    "/doctors/{id}/availability?date=2027-02-29",
+                    ProblemDetail.class,
+                    target.getId()
+            );
+            assertThat(invalidDate.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        } finally {
+            deleteAppointments(createdIds);
         }
     }
 
