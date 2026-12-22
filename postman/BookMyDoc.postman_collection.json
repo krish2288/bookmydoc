@@ -348,7 +348,7 @@
                   "    pm.expect(body.id).to.be.a('number');",
                   "    pm.expect(body.doctorId).to.eql(Number(pm.variables.get('doctorId')));",
                   "    pm.expect(body.patientId).to.eql(Number(pm.variables.get('patientId')));",
-                  "    pm.expect(body.appointmentTime).to.eql(pm.variables.get('appointmentTime'));",
+                  "    pm.expect(body.appointmentTime.replace(/(\\.\\d*?)0+$/, '$1').replace(/\\.$/, '')).to.eql(String(pm.variables.get('appointmentTime')).replace(/(\\.\\d*?)0+$/, '$1').replace(/\\.$/, ''));",
                   "    pm.expect(body.status).to.eql('BOOKED');",
                   "    pm.expect(body.createdAt).to.be.a('string').and.not.be.empty;",
                   "});",
@@ -526,7 +526,7 @@
                   "pm.test('Creates a new BOOKED appointment for the released slot', () => {",
                   "    pm.expect(body.id).to.be.a('number').and.not.eql(previousId);",
                   "    pm.expect(body.status).to.eql('BOOKED');",
-                  "    pm.expect(body.appointmentTime).to.eql(pm.variables.get('appointmentTime'));",
+                  "    pm.expect(body.appointmentTime.replace(/(\\.\\d*?)0+$/, '$1').replace(/\\.$/, '')).to.eql(String(pm.variables.get('appointmentTime')).replace(/(\\.\\d*?)0+$/, '$1').replace(/\\.$/, ''));",
                   "});",
                   "pm.variables.set('appointmentId', String(body.id));",
                   "pm.collectionVariables.set('appointmentId', String(body.id));"
