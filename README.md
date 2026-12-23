@@ -107,25 +107,16 @@ For runnable request examples and assertions covering every endpoint (including 
 
 ```mermaid
 flowchart TD
-    Start["App startup"] --> Flyway["Flyway V1 schema and V2 seed data"]
-    Flyway --> Browse["GET /doctors or GET /doctors/{id}"]
-    Browse -.->|"optional, advisory only"| Avail["GET /doctors/{id}/availability?date=..."]
-    Browse --> Book["POST /appointments"]
-    Avail -.->|"suggests unbooked slots"| Book
-    Book --> Valid{"Valid body and future IST time?"}
-    Valid -- No --> E400["400 Bad Request"]
-    Valid -- Yes --> Refs{"Doctor and patient exist?"}
-    Refs -- No --> E404["404 Not Found"]
-    Refs -- Yes --> Insert["INSERT BOOKED via saveAndFlush()"]
-    Insert --> Slot{"uq_doctor_booked_slot conflict?"}
-    Slot -- Yes --> E409["409 Conflict"]
-    Slot -- No --> Created["201 Created (BOOKED)"]
-    Created --> History["GET /appointments?patientId={id}"]
-    Created --> Cancel["DELETE /appointments/{id}"]
-    Cancel -- Missing --> E404
-    Cancel -- Found --> Cancelled["200 OK (CANCELLED, row kept)"]
-    Cancelled --> History
-    Cancelled -->|"slot released"| Book
+    A[Start Application] --> B[Browse and Select Doctor]
+    B --> C[Check Availability - Optional]
+    C --> D[Request Appointment]
+    B --> D
+    D --> E{Booking Successful?}
+    E -->|Yes| F[Appointment Booked]
+    E -->|No| G[Return Error Response]
+    F --> H[View Appointment History]
+    F --> I[Cancel Appointment]
+    I --> J[Slot Available for Rebooking]
 ```
 
 ## Schema and Concurrent Double Booking
